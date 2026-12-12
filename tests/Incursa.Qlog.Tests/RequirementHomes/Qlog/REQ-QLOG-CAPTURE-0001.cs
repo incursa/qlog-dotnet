@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -111,16 +110,23 @@ public sealed class REQ_QLOG_CAPTURE_0001
 
         await using QlogCaptureSubscription subscription = coordinator.RegisterSessionObserver(session, observer);
 
-        Stopwatch stopwatch = Stopwatch.StartNew();
-        coordinator.Capture(session, CreateEvent("example:first", 1));
-        await observer.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        coordinator.Capture(session, CreateEvent("example:second", 2));
-        stopwatch.Stop();
+        try
+        {
+            // Both calls must return while the observer is still waiting for release.
+            TimeSpan timeout = TimeSpan.FromSeconds(5);
+            Task first = Task.Run(() => coordinator.Capture(session, CreateEvent("example:first", 1)));
+            await Task.WhenAll(first, observer.Started.Task).WaitAsync(timeout);
+            await Task.Run(() => coordinator.Capture(session, CreateEvent("example:second", 2))).WaitAsync(timeout);
+        }
+        finally
+        {
+            observer.Release();
+        }
 
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromMilliseconds(250));
-
-        observer.Release();
         await coordinator.CompleteSessionAsync(session);
+        Assert.Equal(
+            new[] { "example:first", "example:second" },
+            observer.Events.Select(capturedEvent => capturedEvent.Name).ToArray());
     }
 
     [Fact]
