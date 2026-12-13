@@ -192,17 +192,17 @@ class Qualification(unittest.TestCase):
                 self.assertCountEqual([(d.get("id"), d.get("version")) for d in group], expected)
                 print(path.name, item["sha256"], "lib/net10.0/" + identity + ".dll")
 
-    def pilot(self):
-        event, env = self.dispatch("1.1.4")
-        env.update(PROFILE="nuget-packages", SIGN_ONLY="true", PROMOTION="false",
+    def promotion(self):
+        event, env = self.dispatch("1.1.4", promote=True)
+        env.update(PROFILE="nuget-packages", SIGN_ONLY="false", PROMOTION="true",
                    REQUESTED_VERSION="1.1.4", GITHUB_EVENT_PATH=str(self.source.parent / "dispatch.json"),
                    RUNNER_TEMP=str(self.source.parent), IDENTITIES=json.dumps(PACKAGES))
         return event, env
 
-    def check_pilot(self, event, env, *, allowed=False):
+    def check_promotion(self, event, env, *, allowed=False):
         Path(env["GITHUB_EVENT_PATH"]).write_text(json.dumps(event), encoding="utf-8")
         script = str(SIGNING / "prepare-nuget.py")
-        with (patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", [script, "--check-pilot"]),
+        with (patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", [script, "--check-promotion"]),
               patch.object(subprocess, "Popen", side_effect=AssertionError("No live artifact access"))):
             if allowed:
                 runpy.run_path(script, run_name="__main__")
@@ -212,8 +212,8 @@ class Qualification(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PRODUCER["main"]()
 
-    def test_pilot_build_handoff(self):
-        event, env = self.pilot()
+    def test_promotion_build_handoff(self):
+        event, env = self.promotion()
         env["BUILD_ARTIFACT"] = "qualified-packages"
         Path(env["GITHUB_EVENT_PATH"]).write_text(json.dumps(event), encoding="utf-8")
         data = BytesIO()
@@ -239,42 +239,59 @@ class Qualification(unittest.TestCase):
                     PRODUCER["main"]()
                 return
             PRODUCER["main"]()
-        self.assertEqual(self.check_candidate(self.zip_candidate())["destination"], "sign-only")
+        verdict = self.check_candidate(self.zip_candidate(), promote=True)
+        self.assertEqual(verdict["destination"], "public")
+        self.assertEqual(verdict["mode"], "request-signed-promotion")
+        manifest = json.loads((self.target / "release-manifest.json").read_bytes())
+        self.assertEqual(manifest["artifactMetadata"], {"publicationDestination": "public"})
 
-    def test_only_pinned_sign_only_pilot(self):
-        event, env = self.pilot()
-        self.check_pilot(event, env, allowed=True)
-        for key, value in (("SIGNED_ONLY", "false"), ("SIGN_ONLY", "false"), ("PROMOTION", "true"),
+    def test_only_pinned_signed_promotion(self):
+        event, env = self.promotion()
+        self.check_promotion(event, env, allowed=True)
+        for key, value in (("SIGNED_ONLY", "false"), ("SIGN_ONLY", "true"), ("PROMOTION", "false"),
                            ("REQUESTED_VERSION", "1.1.5"), ("REQUESTED_VERSION", " 1.1.4"),
                            ("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_REPOSITORY", "other/repo"),
                            ("GITHUB_REPOSITORY_ID", "1"), ("GITHUB_REF", "refs/tags/v1.1.4"),
                            ("GITHUB_REF_PROTECTED", "false"), ("GITHUB_EVENT_NAME", "push"),
                            ("GITHUB_WORKFLOW_REF", "other"), ("GITHUB_WORKFLOW_SHA", "0" * 40)):
             with self.subTest(key=key, value=value):
-                self.check_pilot(event, dict(env, **{key: value}))
-                self.check_pilot(event, {k: v for k, v in env.items() if k != key})
+                self.check_promotion(event, dict(env, **{key: value}))
+                self.check_promotion(event, {k: v for k, v in env.items() if k != key})
 
-    def test_reject_promotion_and_other_signing_versions(self):
-        for requested, promote in (("1.1.4", True), ("1.1.3", False), ("1.1.5", False)):
+    def test_reject_standalone_signing_and_other_promotion_versions(self):
+        for requested, promote in (("1.1.4", False), ("1.1.3", True), ("1.1.5", True)):
             with self.subTest(requested=requested, promote=promote):
-                event, env = self.pilot()
+                event, env = self.promotion()
                 inputs = self.dispatch(requested, promote)[0]["inputs"]
                 event["inputs"] = inputs
                 env.update(REQUESTED_VERSION=requested, SIGN_ONLY=inputs["sign_only"],
                            PROMOTION=inputs["request_signed_promotion"])
-                self.check_pilot(event, env)
+                self.check_promotion(event, env)
+
+    def test_only_the_approval_job_can_emit_the_handoff(self):
+        workflow = (ROOT / PROFILE["workflow"]).read_text(encoding="utf-8")
+        before, approval = workflow.split("  approve-signed-promotion:", 1)
+        self.assertIn("inputs.request_signed_promotion && !inputs.sign_only", before)
+        self.assertIn("inputs.version == '1.1.4'", before)
+        self.assertIn("--check-promotion", before)
+        self.assertNotIn("--arg source_repository", before)
+        self.assertIn("needs: construct-nuget", approval)
+        self.assertIn("environment: public-nuget-publish", approval)
+        self.assertIn("set -euo pipefail", approval)
+        self.assertLess(approval.index("/approvals"), approval.index("--arg source_repository"))
+        self.assertIn('length == 1 and .[0].state == "approved"', approval)
 
     def test_dispatch_evidence_must_match(self):
-        event, env = self.pilot()
+        event, env = self.promotion()
         for change in (dict(private=True), dict(fork=True), dict(default_branch="other"),
                        dict(id=1), dict(full_name="other/repo")):
             with self.subTest(change=change):
-                self.check_pilot(dict(event, repository=dict(event["repository"], **change)), env)
+                self.check_promotion(dict(event, repository=dict(event["repository"], **change)), env)
         for key in event["inputs"]:
             with self.subTest(key=key):
                 inputs = dict(event["inputs"])
                 del inputs[key]
-                self.check_pilot(dict(event, inputs=inputs), env)
+                self.check_promotion(dict(event, inputs=inputs), env)
 
     def test_unsigned_uploads_are_disabled(self):
         workflow = (ROOT / ".github/workflows/publish-nuget-packages.yml").read_text(encoding="utf-8")

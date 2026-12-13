@@ -96,7 +96,7 @@ Release readiness depends on:
 - passing solution restore, build, tests, SpecTrace validation, and package validation;
 - a stable version of the form `<major>.<minor>.<patch>` that no package in the set has published to NuGet.org.
 
-Tag pushes and manual validation with both signing inputs off perform qualification only. The producer accepts only the version pinned by the sign-only pilot on a first protected main dispatch with signed releases enabled and promotion off. It stages an attested candidate for separate review. It cannot submit a signing request or publish packages. Each DLL must be signed and verified before its NuGet package receives an author signature. Public promotion also requires separate approval of the attested candidate and central publication authorization.
+Tag pushes and manual validation with both signing inputs off perform qualification only. Only the pinned version can request signed promotion on a first protected main dispatch with signed releases enabled and standalone signing off. The producer stages an attested candidate and checks the recorded environment approval before emitting the handoff. It cannot submit a signing request or publish packages. Each DLL must be signed and verified before its NuGet package receives an author signature. Public promotion also requires separate approval of the attested candidate and central publication authorization.
 
 The release helper calculates the minimum increment from the latest release tag and public API baseline deltas. Automatic calculation keeps an already staged version that satisfies that increment.
 
