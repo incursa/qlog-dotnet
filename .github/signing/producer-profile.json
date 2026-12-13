@@ -1,0 +1,57 @@
+{
+  "repository": "incursa/qlog-dotnet",
+  "workflow": ".github/workflows/publish-nuget-packages.yml",
+  "job": "construct-nuget",
+  "repository_id": 1209564068,
+  "authors": "Incursa LLC",
+  "packages": [
+    {
+      "id": "Incursa.Qlog",
+      "project": "src/Incursa.Qlog/Incursa.Qlog.csproj",
+      "members": [
+        {
+          "path": "lib/net10.0/Incursa.Qlog.dll",
+          "framework": "net10.0",
+          "assembly": "Incursa.Qlog",
+          "role": "library"
+        }
+      ]
+    },
+    {
+      "id": "Incursa.Qlog.Cbor",
+      "project": "src/Incursa.Qlog.Cbor/Incursa.Qlog.Cbor.csproj",
+      "members": [
+        {
+          "path": "lib/net10.0/Incursa.Qlog.Cbor.dll",
+          "framework": "net10.0",
+          "assembly": "Incursa.Qlog.Cbor",
+          "role": "library"
+        }
+      ]
+    },
+    {
+      "id": "Incursa.Qlog.Import",
+      "project": "src/Incursa.Qlog.Import/Incursa.Qlog.Import.csproj",
+      "members": [
+        {
+          "path": "lib/net10.0/Incursa.Qlog.Import.dll",
+          "framework": "net10.0",
+          "assembly": "Incursa.Qlog.Import",
+          "role": "library"
+        }
+      ]
+    },
+    {
+      "id": "Incursa.Qlog.Quic",
+      "project": "src/Incursa.Qlog.Quic/Incursa.Qlog.Quic.csproj",
+      "members": [
+        {
+          "path": "lib/net10.0/Incursa.Qlog.Quic.dll",
+          "framework": "net10.0",
+          "assembly": "Incursa.Qlog.Quic",
+          "role": "library"
+        }
+      ]
+    }
+  ]
+}

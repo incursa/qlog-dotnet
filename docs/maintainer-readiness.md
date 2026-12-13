@@ -81,6 +81,8 @@ python -I -B scripts/release/test-nuget.py artifacts/packages
 
 Use Python 3.11 or later and a fresh package directory. The offline check runs the producer against temporary copies of all four packages and compares their contents with the Release outputs. Symbol packages stay local. The check needs no feed credentials and makes no signing request.
 
+The batch tests simulate artifact readback for sign-only and public promotion. They verify the pinned Qlog ownership record, all package digests, the source revision and the destination. A sign-only archive cannot be promoted. Keep the two producer guards and the Qlog profile synchronized with the reviewed signing policy. When updating them, verify the source revision and checksums, then rerun both handoff modes and the rejection tests.
+
 Do not commit `artifacts/`, `bin/`, or `obj/` outputs.
 
 ## Release And Versioning
