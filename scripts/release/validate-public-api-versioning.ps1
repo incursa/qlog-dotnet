@@ -173,19 +173,16 @@ foreach ($project in $projects) {
     }
 
     if ($priorTag) {
-        $priorUnshippedText = $null
-        if (Test-Path $unshippedPath) {
-            $relativeUnshipped = (Resolve-Path $unshippedPath).Path
-            if ($relativeUnshipped.StartsWith($repoRoot, [StringComparison]::OrdinalIgnoreCase)) {
-                $relativeUnshipped = $relativeUnshipped.Substring($repoRoot.Length).TrimStart('\', '/')
-            }
-
-            $relativeUnshipped = $relativeUnshipped.Replace("\", "/")
-            $priorUnshippedText = & git -C $repoRoot show "$priorTag`:$relativeUnshipped" 2>$null
+        $relativeUnshipped = [IO.Path]::GetRelativePath($repoRoot, $unshippedPath).Replace("\", "/")
+        $untracked = & git -C $repoRoot ls-files --others -- $relativeUnshipped
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to inspect $relativeUnshipped."
         }
-
-        $currentUnshipped = Get-Content $unshippedPath -Raw -ErrorAction SilentlyContinue
-        if ($currentUnshipped -ne $null -and ($priorUnshippedText -ne $currentUnshipped)) {
+        & git -C $repoRoot diff --quiet $priorTag -- $relativeUnshipped
+        if ($LASTEXITCODE -notin 0, 1) {
+            throw "Failed to compare $relativeUnshipped with $priorTag."
+        }
+        if ($untracked -or $LASTEXITCODE -eq 1) {
             $unshippedWarnings.Add("$projectName => unshipped API baselines changed since $priorTag")
         }
     }

@@ -11,6 +11,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ENV = os.environ
+REPOSITORY = "incursa/qlog-dotnet"
+PACKAGES = ("Incursa.Qlog", "Incursa.Qlog.Cbor", "Incursa.Qlog.Import", "Incursa.Qlog.Quic")
+RIO_ICON = "285afd328504cf349935ac7f2f42956dde3c087e1736058356df9b1d19d71b11"
 MANIFEST = "release-manifest.json"
 VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?"
 FILE = r"[A-Za-z0-9][A-Za-z0-9._+-]{0,180}"
@@ -80,7 +83,9 @@ def package_index(rows):
 
 def prepare(source, target, kind, identities, limit):
     expected = set(identities)
-    require(expected and len(expected) == len(identities), "Invalid signing policy")
+    require(expected == set(PACKAGES) and len(expected) == len(identities)
+            and ENV["GITHUB_REPOSITORY"] == REPOSITORY
+            and re.fullmatch("[a-f0-9]{40}", ENV["GITHUB_SHA"]), "Invalid signing policy")
     target.mkdir()
     items = []
     versions = set()
@@ -124,6 +129,9 @@ def prepare(source, target, kind, identities, limit):
 def main():
     kind = ENV["PROFILE"]
     require(kind == "nuget-packages", "Unexpected signing profile")
+    require(ENV.get("SIGNED_ONLY") == "true"
+            and (ENV.get("SIGN_ONLY"), ENV.get("PROMOTION")) in {("true", "false"), ("false", "true")},
+            "Signed releases require exactly one explicit mode")
     limit = 1024 ** 3
     with TemporaryDirectory(dir=ENV["RUNNER_TEMP"]) as tmp:
         root = Path(tmp)
@@ -138,22 +146,45 @@ def payloads(source, expected):
     import xml.etree.ElementTree as xml
 
     for path in sorted(source.iterdir()):
-        if path.suffix.lower() != ".nupkg" or path.name.endswith(".symbols.nupkg"):
+        if path.name == MANIFEST:
             continue
+        require(path.is_file() and not path.is_symlink() and path.suffix == ".nupkg"
+                and path.stat().st_size <= 128 * 1024**2, "Unexpected package input")
         with zipfile.ZipFile(path) as package:
             entries = package.infolist()
             require(not any(e.filename.lower() == ".signature.p7s" for e in entries),
                     "Package already signed")
-            [entry] = [e for e in entries if e.filename.lower().endswith(".nuspec")]
-            require(entry.file_size < 1024 * 1024 and "/" not in entry.filename, "Invalid nuspec")
-            data = package.read(entry)
-            require(b"\0" not in data and b"<!DOCTYPE" not in data.upper(), "Invalid XML")
+            require(len(entries) == 8 and all(
+                0 < e.file_size <= 32 * 1024**2 and e.filename == e.orig_filename
+                and not stat.S_ISLNK(e.external_attr >> 16) for e in entries)
+                and sum(e.file_size for e in entries) <= 128 * 1024**2, "Invalid package layout")
+            [entry] = [e for e in entries if e.filename.endswith(".nuspec")]
+            require(entry.file_size <= 256 * 1024 and "/" not in entry.filename, "Invalid nuspec")
+            data = package.read(entry).decode("utf-8-sig")
+            require("\0" not in data and "<!" not in data, "Invalid XML")
             [node] = xml.fromstring(data).findall("{*}metadata")
-            require(len(node.findall("{*}id")) == len(node.findall("{*}version")) == 1,
-                    "Ambiguous package identity")
-            package_id = node.findtext("{*}id")
-            version = node.findtext("{*}version")
-            require(path.name == f"{package_id}.{version}.nupkg", "Package identity mismatch")
+            [identity] = node.findall("{*}id")
+            [revision] = node.findall("{*}version")
+            package_id, version = identity.text, revision.text
+            require(package_id in expected and path.name == f"{package_id}.{version}.nupkg",
+                    "Package identity mismatch")
+            for key, value in (("authors", "Incursa LLC"), ("license", "Apache-2.0"),
+                               ("icon", "icon.png"), ("readme", "README.md"),
+                               ("projectUrl", f"https://github.com/{REPOSITORY}")):
+                [field] = node.findall("{*}" + key)
+                require(field.text == value and (key != "license" or field.get("type") == "expression"),
+                        f"Unexpected {key} in {path.name}")
+            [repo] = node.findall("{*}repository")
+            require(repo.get("type") == "git" and repo.get("url") == f"https://github.com/{REPOSITORY}"
+                    and repo.get("commit") == ENV["GITHUB_SHA"], "Package source mismatch")
+            [core] = [name for name in package.namelist() if re.fullmatch(
+                r"package/services/metadata/core-properties/[a-f0-9]{32}\.psmdcp", name)]
+            library = f"lib/net10.0/{package_id}"
+            require(set(package.namelist()) == {
+                "_rels/.rels", "[Content_Types].xml", core, f"{package_id}.nuspec",
+                "README.md", "icon.png", library + ".dll", library + ".xml",
+            }, "Unexpected package members")
+            require(hashlib.sha256(package.read("icon.png")).hexdigest() == RIO_ICON, "Wrong Rio icon")
             yield path, package_id, version, {"packageId": package_id, "packageVersion": version}
 
 

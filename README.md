@@ -97,7 +97,7 @@ dotnet run -c Release --project benchmarks/Incursa.Qlog.Benchmarks.csproj -- --j
 - `.pre-commit-config.yaml` wires up formatting, JSON/YAML/XML validation, SpecTrace validation, and release smoke checks.
 - `.githooks/pre-commit` and `.githooks/pre-push` invoke `pre-commit` through the repo-local hook path.
 - [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs restore, build, validation, tests, and packing on branch pushes and pull requests.
-- [`.github/workflows/publish-nuget-packages.yml`](.github/workflows/publish-nuget-packages.yml) validates public API release policy before packing and publishing tagged releases.
+- [`.github/workflows/publish-nuget-packages.yml`](.github/workflows/publish-nuget-packages.yml) checks release versions and qualifies the four packages offline. Tags do not publish packages.
 - [`scripts/setup-git-hooks.ps1`](scripts/setup-git-hooks.ps1) configures Git to use the repo-local hook path.
 - [`scripts/Validate-SpecTraceJson.ps1`](scripts/Validate-SpecTraceJson.ps1) validates the canonical qlog SpecTrace corpus.
 - [`scripts/Test-RequirementHomeCoverage.ps1`](scripts/Test-RequirementHomeCoverage.ps1) checks that requirement identifiers have matching requirement-home coverage.
