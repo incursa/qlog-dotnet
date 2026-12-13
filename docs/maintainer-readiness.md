@@ -76,7 +76,10 @@ dotnet pack src/Incursa.Qlog/Incursa.Qlog.csproj --configuration Release --no-bu
 dotnet pack src/Incursa.Qlog.Cbor/Incursa.Qlog.Cbor.csproj --configuration Release --no-build --output artifacts/packages /p:ContinuousIntegrationBuild=true
 dotnet pack src/Incursa.Qlog.Import/Incursa.Qlog.Import.csproj --configuration Release --no-build --output artifacts/packages /p:ContinuousIntegrationBuild=true
 dotnet pack src/Incursa.Qlog.Quic/Incursa.Qlog.Quic.csproj --configuration Release --no-build --output artifacts/packages /p:ContinuousIntegrationBuild=true
+python -I -B scripts/release/test-nuget.py artifacts/packages
 ```
+
+Use Python 3.11 or later and a fresh package directory. The offline check runs the producer against temporary copies of all four packages and compares their contents with the Release outputs. Symbol packages stay local. The check needs no feed credentials and makes no signing request.
 
 Do not commit `artifacts/`, `bin/`, or `obj/` outputs.
 
@@ -89,10 +92,11 @@ Release readiness depends on:
 - a clean working tree before release preparation;
 - current shipped/unshipped public API baselines for every package;
 - passing solution restore, build, tests, SpecTrace validation, and package validation;
-- a release tag of the form `v<major>.<minor>.<patch>`;
-- `NUGET_API_KEY` being available only to the publish workflow or trusted local release environment.
+- a stable version of the form `<major>.<minor>.<patch>` that no package in the set has published to NuGet.org.
 
-The release helper can calculate the next version from the latest release tag and public API baseline deltas:
+Tag pushes and manual validation with both signing inputs off perform qualification only. The producer rejects live requests before uploading artifacts. Enabling them requires a reviewed change after central ownership covers every package and its first-party DLL. Each DLL must be signed and verified before its NuGet package receives an author signature. Public promotion also requires separate approval of the attested candidate and central publication authorization.
+
+The release helper calculates the minimum increment from the latest release tag and public API baseline deltas. Automatic calculation keeps an already staged version that satisfies that increment.
 
 ```powershell
 pwsh -NoProfile -File scripts/release/Invoke-ReleaseVersioning.ps1 -CalculateOnly

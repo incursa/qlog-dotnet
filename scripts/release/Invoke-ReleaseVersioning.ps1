@@ -263,15 +263,13 @@ elseif ($Bump) {
     $targetVersion = Get-NextVersion -BaseVersion $baseVersion -RequiredBump $requiredBump -MinimumVersion $minimumVersion
 }
 else {
-    if ($priorTagVersion) {
-        $baseVersion = if ($currentVersion -gt $priorTagVersion) { $currentVersion } else { $priorTagVersion }
-    }
-    else {
-        $baseVersion = $currentVersion
-    }
-
+    # A version already staged in the project can satisfy the required increment.
+    $baseVersion = if ($priorTagVersion) { $priorTagVersion } else { $currentVersion }
     $requiredBump = Get-RequiredVersionBump -PriorTag $priorTagName -ProjectsRootPath (Join-Path $repoRoot $ProjectsRoot)
     $targetVersion = Get-NextVersion -BaseVersion $baseVersion -RequiredBump $requiredBump -MinimumVersion $minimumVersion
+    if ($currentVersion -gt $targetVersion) {
+        $targetVersion = $currentVersion
+    }
 }
 
 if ($targetVersion -lt $minimumVersion) {
