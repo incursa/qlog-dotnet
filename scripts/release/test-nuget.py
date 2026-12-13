@@ -53,18 +53,24 @@ class Qualification(unittest.TestCase):
                 archive.write(path, path.name)
         return data.getvalue()
 
-    def check_candidate(self, data, promote=False, *, changes=None, record_changes=None, profile=PROFILE):
+    def dispatch(self, requested, promote=False):
         repo = "incursa/qlog-dotnet"
         owner = 1209564068
         event = dict(repository=dict(full_name=repo, id=owner, private=False, fork=False, default_branch="main"),
-                     inputs=dict(version=version, sign_only=str(not promote).lower(),
+                     inputs=dict(version=requested, sign_only=str(not promote).lower(),
                                  request_signed_promotion=str(promote).lower()))
-        digest = hashlib.sha256(data).hexdigest()
         env = dict(SIGNED_ONLY="true", GITHUB_REPOSITORY=repo, GITHUB_REPOSITORY_ID=str(owner),
                    GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1",
                    GITHUB_REF="refs/heads/main", GITHUB_REF_PROTECTED="true", GITHUB_SHA=commit,
                    GITHUB_WORKFLOW_REF=f"{repo}/.github/workflows/publish-nuget-packages.yml@refs/heads/main",
-                   GITHUB_WORKFLOW_SHA=commit, SOURCE_ARTIFACT="456", SOURCE_DIGEST=digest)
+                   GITHUB_WORKFLOW_SHA=commit)
+        return event, env
+
+    def check_candidate(self, data, promote=False, *, changes=None, record_changes=None, profile=PROFILE):
+        event, env = self.dispatch(version, promote)
+        repo, owner = event["repository"]["full_name"], event["repository"]["id"]
+        digest = hashlib.sha256(data).hexdigest()
+        env.update(SOURCE_ARTIFACT="456", SOURCE_DIGEST=digest)
         env.update(changes or {})
         record = dict(id=456, expired=False, name="candidate-nuget-123-1", size_in_bytes=len(data),
                       digest="sha256:" + digest, workflow_run=dict(id=123, head_sha=commit, head_branch="main",
@@ -186,13 +192,106 @@ class Qualification(unittest.TestCase):
                 self.assertCountEqual([(d.get("id"), d.get("version")) for d in group], expected)
                 print(path.name, item["sha256"], "lib/net10.0/" + identity + ".dll")
 
-    def test_invalid_modes_stop_before_download(self):
-        for enabled, sign, promote in (("false", "true", "false"), ("false", "false", "true"),
-                                       ("true", "true", "true"), ("true", "false", "false")):
-            with self.subTest(enabled=enabled, sign=sign, promote=promote), patch.dict(
-                    os.environ, PROFILE="nuget-packages", SIGNED_ONLY=enabled, SIGN_ONLY=sign, PROMOTION=promote):
-                with self.assertRaisesRegex(ValueError, "exactly one explicit mode"):
+    def promotion(self):
+        event, env = self.dispatch("1.1.4", promote=True)
+        env.update(PROFILE="nuget-packages", SIGN_ONLY="false", PROMOTION="true",
+                   REQUESTED_VERSION="1.1.4", GITHUB_EVENT_PATH=str(self.source.parent / "dispatch.json"),
+                   RUNNER_TEMP=str(self.source.parent), IDENTITIES=json.dumps(PACKAGES))
+        return event, env
+
+    def check_promotion(self, event, env, *, allowed=False):
+        Path(env["GITHUB_EVENT_PATH"]).write_text(json.dumps(event), encoding="utf-8")
+        script = str(SIGNING / "prepare-nuget.py")
+        with (patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", [script, "--check-promotion"]),
+              patch.object(subprocess, "Popen", side_effect=AssertionError("No live artifact access"))):
+            if allowed:
+                runpy.run_path(script, run_name="__main__")
+                return
+            with self.assertRaises(ValueError):
+                runpy.run_path(script, run_name="__main__")
+            with self.assertRaises(ValueError):
+                PRODUCER["main"]()
+
+    def test_promotion_build_handoff(self):
+        event, env = self.promotion()
+        env["BUILD_ARTIFACT"] = "qualified-packages"
+        Path(env["GITHUB_EVENT_PATH"]).write_text(json.dumps(event), encoding="utf-8")
+        data = BytesIO()
+        with ZipFile(data, "w") as archive:
+            for path in self.source.iterdir():
+                archive.write(path, path.name)
+        payload = data.getvalue()
+        item = dict(id=789, name=env["BUILD_ARTIFACT"], expired=False, size_in_bytes=len(payload),
+                    digest="sha256:" + hashlib.sha256(payload).hexdigest(),
+                    workflow_run=dict(id=123, head_sha=commit, head_branch="main",
+                                      repository_id=1209564068, head_repository_id=1209564068))
+
+        def download(command, *, stdout, check):
+            self.assertEqual(command, ["gh", "api", "repos/incursa/qlog-dotnet/actions/artifacts/789/zip"])
+            self.assertTrue(check)
+            stdout.write(payload)
+
+        listing = json.dumps(dict(total_count=1, artifacts=[item]))
+        with (patch.dict(os.environ, env, clear=True), patch.object(subprocess, "run", side_effect=download),
+              patch.object(subprocess, "check_output", return_value=listing)):
+            if version != env["REQUESTED_VERSION"]:
+                with self.assertRaisesRegex(ValueError, "requested version"):
                     PRODUCER["main"]()
+                return
+            PRODUCER["main"]()
+        verdict = self.check_candidate(self.zip_candidate(), promote=True)
+        self.assertEqual(verdict["destination"], "public")
+        self.assertEqual(verdict["mode"], "request-signed-promotion")
+        manifest = json.loads((self.target / "release-manifest.json").read_bytes())
+        self.assertEqual(manifest["artifactMetadata"], {"publicationDestination": "public"})
+
+    def test_only_pinned_signed_promotion(self):
+        event, env = self.promotion()
+        self.check_promotion(event, env, allowed=True)
+        for key, value in (("SIGNED_ONLY", "false"), ("SIGN_ONLY", "true"), ("PROMOTION", "false"),
+                           ("REQUESTED_VERSION", "1.1.5"), ("REQUESTED_VERSION", " 1.1.4"),
+                           ("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_REPOSITORY", "other/repo"),
+                           ("GITHUB_REPOSITORY_ID", "1"), ("GITHUB_REF", "refs/tags/v1.1.4"),
+                           ("GITHUB_REF_PROTECTED", "false"), ("GITHUB_EVENT_NAME", "push"),
+                           ("GITHUB_WORKFLOW_REF", "other"), ("GITHUB_WORKFLOW_SHA", "0" * 40)):
+            with self.subTest(key=key, value=value):
+                self.check_promotion(event, dict(env, **{key: value}))
+                self.check_promotion(event, {k: v for k, v in env.items() if k != key})
+
+    def test_reject_standalone_signing_and_other_promotion_versions(self):
+        for requested, promote in (("1.1.4", False), ("1.1.3", True), ("1.1.5", True)):
+            with self.subTest(requested=requested, promote=promote):
+                event, env = self.promotion()
+                inputs = self.dispatch(requested, promote)[0]["inputs"]
+                event["inputs"] = inputs
+                env.update(REQUESTED_VERSION=requested, SIGN_ONLY=inputs["sign_only"],
+                           PROMOTION=inputs["request_signed_promotion"])
+                self.check_promotion(event, env)
+
+    def test_only_the_approval_job_can_emit_the_handoff(self):
+        workflow = (ROOT / PROFILE["workflow"]).read_text(encoding="utf-8")
+        before, approval = workflow.split("  approve-signed-promotion:", 1)
+        self.assertIn("inputs.request_signed_promotion && !inputs.sign_only", before)
+        self.assertIn("inputs.version == '1.1.4'", before)
+        self.assertIn("--check-promotion", before)
+        self.assertNotIn("--arg source_repository", before)
+        self.assertIn("needs: construct-nuget", approval)
+        self.assertIn("environment: public-nuget-publish", approval)
+        self.assertIn("set -euo pipefail", approval)
+        self.assertLess(approval.index("/approvals"), approval.index("--arg source_repository"))
+        self.assertIn('length == 1 and .[0].state == "approved"', approval)
+
+    def test_dispatch_evidence_must_match(self):
+        event, env = self.promotion()
+        for change in (dict(private=True), dict(fork=True), dict(default_branch="other"),
+                       dict(id=1), dict(full_name="other/repo")):
+            with self.subTest(change=change):
+                self.check_promotion(dict(event, repository=dict(event["repository"], **change)), env)
+        for key in event["inputs"]:
+            with self.subTest(key=key):
+                inputs = dict(event["inputs"])
+                del inputs[key]
+                self.check_promotion(dict(event, inputs=inputs), env)
 
     def test_unsigned_uploads_are_disabled(self):
         workflow = (ROOT / ".github/workflows/publish-nuget-packages.yml").read_text(encoding="utf-8")

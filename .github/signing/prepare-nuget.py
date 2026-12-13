@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -126,12 +127,30 @@ def prepare(source, target, kind, identities, limit):
     require(sum(p.stat().st_size for p in target.iterdir()) <= limit, "Candidate exceeds size limit")
 
 
+def require_promotion():
+    """Apply the same policy before qualification and before reading any build artifact."""
+    require(ENV.get("SIGNED_ONLY") == "true" and ENV.get("SIGN_ONLY") == "false"
+            and ENV.get("PROMOTION") == "true" and ENV.get("REQUESTED_VERSION") == "1.1.4",
+            "Only a signed promotion request for 1.1.4 is allowed")
+    workflow = f"{REPOSITORY}/.github/workflows/publish-nuget-packages.yml@refs/heads/main"
+    require(ENV.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and ENV.get("GITHUB_RUN_ATTEMPT") == "1"
+            and ENV.get("GITHUB_REPOSITORY") == REPOSITORY and ENV.get("GITHUB_REPOSITORY_ID") == "1209564068"
+            and ENV.get("GITHUB_REF") == "refs/heads/main" and ENV.get("GITHUB_REF_PROTECTED") == "true"
+            and ENV.get("GITHUB_WORKFLOW_REF") == workflow and re.fullmatch("[0-9a-f]{40}", ENV.get("GITHUB_SHA", ""))
+            and ENV.get("GITHUB_WORKFLOW_SHA") == ENV["GITHUB_SHA"], "Expected first protected main dispatch")
+    event = json.loads(Path(ENV["GITHUB_EVENT_PATH"]).read_bytes())
+    source = event["repository"]
+    require(source.get("full_name") == REPOSITORY and source.get("id") == 1209564068
+            and source.get("private") is False and source.get("fork") is False
+            and source.get("default_branch") == "main", "Unexpected promotion repository")
+    require(event.get("inputs") == {"version": ENV["REQUESTED_VERSION"], "sign_only": "false",
+                                    "request_signed_promotion": "true"}, "Promotion inputs differ from dispatch")
+
+
 def main():
     kind = ENV["PROFILE"]
     require(kind == "nuget-packages", "Unexpected signing profile")
-    require(ENV.get("SIGNED_ONLY") == "true"
-            and (ENV.get("SIGN_ONLY"), ENV.get("PROMOTION")) in {("true", "false"), ("false", "true")},
-            "Signed releases require exactly one explicit mode")
+    require_promotion()
     limit = 1024 ** 3
     with TemporaryDirectory(dir=ENV["RUNNER_TEMP"]) as tmp:
         root = Path(tmp)
@@ -189,4 +208,8 @@ def payloads(source, expected):
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--check-promotion"]:
+        require_promotion()
+    else:
+        require(len(sys.argv) == 1, "Unexpected arguments")
+        main()
